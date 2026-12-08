@@ -15,12 +15,7 @@ import {
 
 import Badge from '../components/ui/Badge'
 import PageHeader from '../components/ui/PageHeader'
-import {
-  deleteListing,
-  getListings,
-  setListingDisabled,
-  useAdminStore,
-} from '../utils/adminStore'
+import { adminApi } from '../utils/api'
 import { formatPKR } from '../utils/format'
 
 const PROPERTY_TYPE_LABELS = {
@@ -146,11 +141,11 @@ function ListingImageSwiper({ images }) {
 
 /** Same fields / layout as agency listing detail (`/agency/listings`). */
 function ListingDetailModal({ listing, onClose, onToggle, onDelete }) {
-  const isDisabled = Boolean(listing.disabled)
+  const isDisabled = listing.status === false || listing.disabled === true
   const isPlot =
     listing.kind === 'plot' || String(listing.propertyType || '').toLowerCase().includes('plot')
   const images = useMemo(() => getListingImages(listing), [listing])
-  const purpose = listing.purpose === 'rent' ? 'Rent' : 'Buy'
+  const purpose = listing.purpose === 'rent' ? 'Rent' : 'Sell'
   const sizeLabel = formatSizeLabel(listing.size) || listing.area || ''
 
   useEffect(() => {
@@ -194,7 +189,7 @@ function ListingDetailModal({ listing, onClose, onToggle, onDelete }) {
           </button>
           <div className="pointer-events-none absolute top-3 left-3 z-10 flex flex-wrap gap-2">
             <span className="rounded-full bg-brand px-3.5 py-1.5 text-xs font-extrabold text-white uppercase">
-              {listing.purpose === 'rent' ? 'For Rent' : 'For Buy'}
+              {listing.purpose === 'rent' ? 'For Rent' : 'For Sell'}
             </span>
             <span
               className={`rounded-full px-3.5 py-1.5 text-xs font-extrabold ${
@@ -386,36 +381,101 @@ function ListingDetailModal({ listing, onClose, onToggle, onDelete }) {
 }
 
 export default function Listings() {
-  const tick = useAdminStore()
   const [selected, setSelected] = useState(null)
-  const rows = useMemo(() => getListings(), [tick])
+  const [rows, setRows] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [busyId, setBusyId] = useState('')
 
-  function onDelete(id) {
-    if (!window.confirm('Delete this listing?')) return
-    deleteListing(id)
-    if (selected?.id === id) setSelected(null)
+  useEffect(() => {
+    let cancelled = false
+    ;(async () => {
+      setLoading(true)
+      setError('')
+      try {
+        const data = await adminApi('/properties', { auth: true })
+        if (!cancelled) setRows(Array.isArray(data) ? data : [])
+      } catch (err) {
+        if (!cancelled) {
+          setRows([])
+          setError(err?.message || 'Could not load properties.')
+        }
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  function upsertRow(next) {
+    if (!next?._id && !next?.id) return
+    const key = next._id || next.id
+    setRows((list) => {
+      const exists = list.some((item) => (item._id || item.id) === key)
+      if (!exists) return [next, ...list]
+      return list.map((item) => ((item._id || item.id) === key ? next : item))
+    })
   }
 
-  function onToggle(row) {
-    const next = !row.disabled
-    if (
-      !window.confirm(
-        next ? 'Disable this listing on the public site?' : 'Enable this listing again?',
-      )
-    ) {
-      return
+  async function onDelete(id) {
+    if (!id || busyId) return
+
+    setBusyId(id)
+    setError('')
+    try {
+      await adminApi(`/properties/${id}`, {
+        method: 'DELETE',
+        auth: true,
+      })
+      setRows((list) => list.filter((item) => (item._id || item.id) !== id))
+      if ((selected?._id || selected?.id) === id) setSelected(null)
+    } catch (err) {
+      setError(err?.message || 'Could not delete listing.')
+    } finally {
+      setBusyId('')
     }
-    setListingDisabled(row.id, next)
-    if (selected?.id === row.id) setSelected({ ...row, disabled: next })
+  }
+
+  async function onToggle(row) {
+    const id = row?._id || row?.id
+    if (!id || busyId) return
+    const nextStatus = !row.status
+
+    setBusyId(id)
+    setError('')
+    try {
+      const updated = await adminApi(`/properties/${id}/status`, {
+        method: 'PATCH',
+        auth: true,
+        body: JSON.stringify({
+          status: nextStatus,
+        }),
+      })
+      const next = updated || {
+        ...row,
+        status: nextStatus,
+        disabled: !nextStatus,
+      }
+      upsertRow(next)
+      if ((selected?._id || selected?.id) === id) setSelected(next)
+    } catch (err) {
+      setError(err?.message || 'Could not update listing status.')
+    } finally {
+      setBusyId('')
+    }
   }
 
   return (
     <div className="space-y-6">
       <PageHeader
         eyebrow="Inventory"
-        title="Listings"
-        description="Agency property & plot listings — same form details as /agency/listings/new."
+        title="Properties"
+        description="Agency property & plot listings from makaan_agency.properties."
       />
+
+      {error ? <p className="text-sm font-semibold text-rose-600">{error}</p> : null}
 
       <div className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm">
         <div className="overflow-x-auto">
@@ -432,73 +492,94 @@ export default function Listings() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {rows.map((row) => (
-                <tr
-                  key={row.id}
-                  className={`hover:bg-slate-50/80 ${row.disabled ? 'opacity-75' : ''}`}
-                >
-                  <td className="px-4 py-3">
-                    <div className="flex items-center gap-3">
-                      {getListingImages(row)[0] ? (
-                        <img
-                          src={getListingImages(row)[0]}
-                          alt=""
-                          className="h-12 w-16 rounded-lg bg-brand-soft object-cover"
-                        />
-                      ) : null}
-                      <div className="min-w-0">
-                        <p className="font-bold text-slate-900">{row.title}</p>
-                        {row.location ? (
-                          <p className="truncate text-xs text-slate-500">{row.location}</p>
-                        ) : null}
-                      </div>
-                    </div>
-                  </td>
-                  <td className="px-4 py-3 text-slate-600">{row.agencyName}</td>
-                  <td className="px-4 py-3 text-slate-600">
-                    {row.kind === 'plot' ? 'Plot' : 'Property'}
-                  </td>
-                  <td className="px-4 py-3 text-slate-600">{row.city}</td>
-                  <td className="px-4 py-3 font-bold text-brand">{formatPKR(row.price)}</td>
-                  <td className="px-4 py-3">
-                    <Badge variant={row.disabled ? 'slate' : 'green'}>
-                      {row.disabled ? 'Disabled' : 'Active'}
-                    </Badge>
-                  </td>
-                  <td className="px-4 py-3">
-                    <div className="flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setSelected(row)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-bold text-brand hover:bg-brand-soft"
-                      >
-                        <Eye className="h-3.5 w-3.5" />
-                        View
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onToggle(row)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
-                      >
-                        {row.disabled ? (
-                          <CheckCircle2 className="h-3.5 w-3.5 text-brand" />
-                        ) : (
-                          <Ban className="h-3.5 w-3.5" />
-                        )}
-                        {row.disabled ? 'Enable' : 'Disable'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onDelete(row.id)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-rose-200 px-2.5 py-1.5 text-xs font-bold text-rose-600 hover:bg-rose-50"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        Delete
-                      </button>
-                    </div>
+              {loading ? (
+                <tr>
+                  <td colSpan={7} className="px-4 py-12 text-center text-sm font-semibold text-slate-500">
+                    Loading properties…
                   </td>
                 </tr>
-              ))}
+              ) : rows.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="px-4 py-12 text-center text-sm font-semibold text-slate-500">
+                    No properties found.
+                  </td>
+                </tr>
+              ) : (
+                rows.map((row) => {
+                  const id = row._id || row.id
+                  const busy = busyId === id
+                  const isDisabled = row.status === false || row.disabled === true
+                  return (
+                    <tr
+                      key={id}
+                      className={`hover:bg-slate-50/80 ${isDisabled ? 'opacity-75' : ''}`}
+                    >
+                      <td className="px-4 py-3">
+                        <div className="flex items-center gap-3">
+                          {getListingImages(row)[0] ? (
+                            <img
+                              src={getListingImages(row)[0]}
+                              alt=""
+                              className="h-12 w-16 rounded-lg bg-brand-soft object-cover"
+                            />
+                          ) : null}
+                          <div className="min-w-0">
+                            <p className="font-bold text-slate-900">{row.title}</p>
+                            {row.location ? (
+                              <p className="truncate text-xs text-slate-500">{row.location}</p>
+                            ) : null}
+                          </div>
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 text-slate-600">{row.agencyName || '—'}</td>
+                      <td className="px-4 py-3 text-slate-600">
+                        {row.kind === 'plot' ? 'Plot' : 'Property'}
+                      </td>
+                      <td className="px-4 py-3 text-slate-600">{row.city}</td>
+                      <td className="px-4 py-3 font-bold text-brand">{formatPKR(row.price)}</td>
+                      <td className="px-4 py-3">
+                        <Badge variant={isDisabled ? 'slate' : 'green'}>
+                          {isDisabled ? 'Disabled' : 'Active'}
+                        </Badge>
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setSelected(row)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-bold text-brand hover:bg-brand-soft"
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                            View
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => onToggle(row)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                          >
+                            {isDisabled ? (
+                              <CheckCircle2 className="h-3.5 w-3.5 text-brand" />
+                            ) : (
+                              <Ban className="h-3.5 w-3.5" />
+                            )}
+                            {busy ? '…' : isDisabled ? 'Enable' : 'Disable'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => onDelete(id)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-rose-200 px-2.5 py-1.5 text-xs font-bold text-rose-600 hover:bg-rose-50 disabled:opacity-60"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            {busy ? '…' : 'Delete'}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  )
+                })
+              )}
             </tbody>
           </table>
         </div>

@@ -31,7 +31,7 @@ const NAV = [
   { to: '/user-queries', label: 'User queries', icon: Inbox },
   { to: '/reels', label: 'Reels', icon: Clapperboard },
   { to: '/recommendations', label: 'Recommendations', icon: Sparkles },
-  { to: '/listings', label: 'Listings', icon: Home },
+  { to: '/listings', label: 'Properties', icon: Home },
   { to: '/users', label: 'Users', icon: Users },
   { to: '/lawyers', label: 'Lawyers', icon: Scale },
   { to: '/profile', label: 'Admin profile', icon: UserCog },

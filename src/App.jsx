@@ -16,18 +16,21 @@ import { useAdminSession } from './utils/session'
 
 function Protected({ children }) {
   const session = useAdminSession()
-  if (!session.signedIn) return <Navigate to="/login" replace />
+  if (!session.signedIn || !session.accessToken) {
+    return <Navigate to="/login" replace />
+  }
   return children
 }
 
 export default function App() {
   const session = useAdminSession()
+  const isAuthed = Boolean(session.signedIn && session.accessToken)
 
   return (
     <Routes>
       <Route
         path="/login"
-        element={session.signedIn ? <Navigate to="/" replace /> : <Login />}
+        element={isAuthed ? <Navigate to="/" replace /> : <Login />}
       />
 
       <Route
@@ -50,7 +53,7 @@ export default function App() {
         <Route path="profile" element={<AdminProfile />} />
       </Route>
 
-      <Route path="*" element={<Navigate to={session.signedIn ? '/' : '/login'} replace />} />
+      <Route path="*" element={<Navigate to={isAuthed ? '/' : '/login'} replace />} />
     </Routes>
   )
 }

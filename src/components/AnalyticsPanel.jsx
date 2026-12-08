@@ -1,13 +1,13 @@
-import { useId, useMemo, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { BarChart3 } from 'lucide-react'
 
 import {
   ANALYTICS_ENTITIES,
   ANALYTICS_RANGES,
-  buildAnalyticsSeries,
   getEntityLabel,
   getRangeLabel,
 } from '../utils/analytics'
+import { adminApi } from '../utils/api'
 
 const FIELD =
   'w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-800 outline-none transition focus:border-brand/40 focus:ring-2 focus:ring-brand/15'
@@ -27,15 +27,16 @@ function LineBarChart({ points }) {
   const height = 260
   const padX = 36
   const padY = 28
-  const maxValue = Math.max(1, ...points.map((point) => point.value))
+  const safePoints = Array.isArray(points) ? points : []
+  const maxValue = Math.max(1, ...safePoints.map((point) => Number(point.value) || 0))
   const innerW = width - padX * 2
   const innerH = height - padY * 2
-  const gap = points.length > 20 ? 2 : points.length > 12 ? 4 : 8
-  const barW = Math.max(6, innerW / points.length - gap)
+  const gap = safePoints.length > 20 ? 2 : safePoints.length > 12 ? 4 : 8
+  const barW = Math.max(6, innerW / Math.max(safePoints.length, 1) - gap)
 
-  const coords = points.map((point, index) => {
-    const x = padX + index * (innerW / points.length) + (innerW / points.length - barW) / 2
-    const barH = (point.value / maxValue) * innerH
+  const coords = safePoints.map((point, index) => {
+    const x = padX + index * (innerW / safePoints.length) + (innerW / safePoints.length - barW) / 2
+    const barH = ((Number(point.value) || 0) / maxValue) * innerH
     const y = padY + innerH - barH
     const cx = x + barW / 2
     const cy = y
@@ -55,7 +56,7 @@ function LineBarChart({ points }) {
     label: Math.round(maxValue * ratio),
   }))
 
-  const labelStep = points.length > 14 ? Math.ceil(points.length / 7) : 1
+  const labelStep = safePoints.length > 14 ? Math.ceil(safePoints.length / 7) : 1
 
   return (
     <div className="w-full overflow-x-auto">
@@ -143,11 +144,42 @@ function LineBarChart({ points }) {
   )
 }
 
-export default function AnalyticsPanel({ tick }) {
+export default function AnalyticsPanel() {
   const [entity, setEntity] = useState('listings')
   const [range, setRange] = useState('month')
+  const [series, setSeries] = useState({ total: 0, points: [] })
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
 
-  const series = useMemo(() => buildAnalyticsSeries(entity, range), [entity, range, tick])
+  useEffect(() => {
+    let cancelled = false
+    ;(async () => {
+      setLoading(true)
+      setError('')
+      try {
+        const data = await adminApi(
+          `/dashboard/analytics?entity=${encodeURIComponent(entity)}&range=${encodeURIComponent(range)}`,
+          { auth: true },
+        )
+        if (!cancelled) {
+          setSeries({
+            total: Number(data?.total) || 0,
+            points: Array.isArray(data?.points) ? data.points : [],
+          })
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setSeries({ total: 0, points: [] })
+          setError(err?.message || 'Could not load analytics.')
+        }
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [entity, range])
 
   return (
     <section className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm">
@@ -207,12 +239,20 @@ export default function AnalyticsPanel({ tick }) {
       </div>
 
       <div className="space-y-5 px-5 py-5 sm:px-6">
+        {error ? <p className="text-sm font-semibold text-rose-600">{error}</p> : null}
+
         <div className="max-w-xs">
-          <Stat label="Total in range" value={series.total} />
+          <Stat label="Total in range" value={loading ? '…' : series.total} />
         </div>
 
         <div className="rounded-2xl border border-slate-100 bg-gradient-to-b from-brand-soft/40 to-white p-3 sm:p-4">
-          <LineBarChart points={series.points} />
+          {loading ? (
+            <div className="grid h-[260px] place-items-center text-sm font-semibold text-slate-500">
+              Loading chart…
+            </div>
+          ) : (
+            <LineBarChart points={series.points} />
+          )}
         </div>
       </div>
     </section>

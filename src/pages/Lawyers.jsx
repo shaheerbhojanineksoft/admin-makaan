@@ -1,9 +1,9 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Eye, Trash2, UserRound } from 'lucide-react'
 
 import Modal from '../components/ui/Modal'
 import PageHeader from '../components/ui/PageHeader'
-import { deleteLawyer, getLawyers, useAdminStore } from '../utils/adminStore'
+import { adminApi } from '../utils/api'
 
 function Detail({ label, value }) {
   return (
@@ -22,12 +22,14 @@ function Detail({ label, value }) {
  * Phone number for calling, Phone number for WhatsApp.
  */
 function LawyerProfileView({ lawyer }) {
+  const avatar = lawyer.avatar || lawyer.profilePicture || ''
+
   return (
     <div className="space-y-5">
       <div className="flex items-center gap-4">
         <div className="h-20 w-20 shrink-0 overflow-hidden rounded-full bg-brand-soft ring-2 ring-brand/15">
-          {lawyer.avatar ? (
-            <img src={lawyer.avatar} alt="" className="h-full w-full object-cover" />
+          {avatar ? (
+            <img src={avatar} alt="" className="h-full w-full object-cover" />
           ) : (
             <div className="grid h-full place-items-center text-brand">
               <UserRound className="h-8 w-8" />
@@ -43,9 +45,10 @@ function LawyerProfileView({ lawyer }) {
 
       <div className="space-y-4">
         <Detail label="Full name" value={lawyer.name} />
-        <Detail label="Location" value={lawyer.city} />
+        <Detail label="Location" value={lawyer.city || lawyer.location} />
         <Detail label="Specialist in" value={lawyer.specialty} />
         <Detail label="Bio" value={lawyer.bio} />
+        <Detail label="Email" value={lawyer.email} />
       </div>
 
       <div className="grid gap-4 sm:grid-cols-2">
@@ -57,14 +60,44 @@ function LawyerProfileView({ lawyer }) {
 }
 
 export default function Lawyers() {
-  const tick = useAdminStore()
   const [selected, setSelected] = useState(null)
-  const rows = useMemo(() => getLawyers(), [tick])
+  const [rows, setRows] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
 
-  function onDelete(id) {
-    if (!window.confirm('Delete this lawyer?')) return
-    deleteLawyer(id)
-    if (selected?.id === id) setSelected(null)
+  useEffect(() => {
+    let cancelled = false
+    ;(async () => {
+      setLoading(true)
+      setError('')
+      try {
+        const data = await adminApi('/lawyers', { auth: true })
+        if (!cancelled) setRows(Array.isArray(data) ? data : [])
+      } catch (err) {
+        if (!cancelled) {
+          setRows([])
+          setError(err?.message || 'Could not load lawyers.')
+        }
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  async function onDelete(id) {
+    try {
+      await adminApi(`/lawyers/${id}`, {
+        method: 'DELETE',
+        auth: true,
+      })
+      setRows((list) => list.filter((item) => item.id !== id && item._id !== id))
+      if (selected?.id === id || selected?._id === id) setSelected(null)
+    } catch (err) {
+      setError(err?.message || 'Could not delete lawyer.')
+    }
   }
 
   return (
@@ -74,6 +107,8 @@ export default function Lawyers() {
         title="Lawyers"
         description="Profiles lawyers submit — same fields as Lawyer Profile."
       />
+
+      {error ? <p className="text-sm font-semibold text-rose-600">{error}</p> : null}
 
       <div className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm">
         <div className="overflow-x-auto">
@@ -88,47 +123,66 @@ export default function Lawyers() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {rows.map((row) => (
-                <tr key={row.id} className="hover:bg-slate-50/80">
-                  <td className="px-4 py-3">
-                    <div className="flex items-center gap-3">
-                      <div className="h-9 w-9 shrink-0 overflow-hidden rounded-full bg-brand-soft">
-                        {row.avatar ? (
-                          <img src={row.avatar} alt="" className="h-full w-full object-cover" />
-                        ) : (
-                          <div className="grid h-full place-items-center text-brand">
-                            <UserRound className="h-4 w-4" />
-                          </div>
-                        )}
-                      </div>
-                      <span className="font-bold text-slate-900">{row.name}</span>
-                    </div>
-                  </td>
-                  <td className="px-4 py-3 text-slate-600">{row.city || '—'}</td>
-                  <td className="px-4 py-3 text-slate-600">{row.specialty || '—'}</td>
-                  <td className="px-4 py-3 text-slate-600">{row.phone || '—'}</td>
-                  <td className="px-4 py-3">
-                    <div className="flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setSelected(row)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-bold text-brand hover:bg-brand-soft"
-                      >
-                        <Eye className="h-3.5 w-3.5" />
-                        View
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onDelete(row.id)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-rose-200 px-2.5 py-1.5 text-xs font-bold text-rose-600 hover:bg-rose-50"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        Delete
-                      </button>
-                    </div>
+              {loading ? (
+                <tr>
+                  <td colSpan={5} className="px-4 py-12 text-center text-sm font-semibold text-slate-500">
+                    Loading lawyers…
                   </td>
                 </tr>
-              ))}
+              ) : rows.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="px-4 py-12 text-center text-sm font-semibold text-slate-500">
+                    No lawyers found.
+                  </td>
+                </tr>
+              ) : (
+                rows.map((row) => {
+                  const avatar = row.avatar || row.profilePicture || ''
+                  return (
+                    <tr key={row._id || row.id} className="hover:bg-slate-50/80">
+                      <td className="px-4 py-3">
+                        <div className="flex items-center gap-3">
+                          <div className="h-9 w-9 shrink-0 overflow-hidden rounded-full bg-brand-soft">
+                            {avatar ? (
+                              <img src={avatar} alt="" className="h-full w-full object-cover" />
+                            ) : (
+                              <div className="grid h-full place-items-center text-brand">
+                                <UserRound className="h-4 w-4" />
+                              </div>
+                            )}
+                          </div>
+                          <span className="font-bold text-slate-900">{row.name}</span>
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 text-slate-600">
+                        {row.city || row.location || '—'}
+                      </td>
+                      <td className="px-4 py-3 text-slate-600">{row.specialty || '—'}</td>
+                      <td className="px-4 py-3 text-slate-600">{row.phone || '—'}</td>
+                      <td className="px-4 py-3">
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setSelected(row)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-bold text-brand hover:bg-brand-soft"
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                            View
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDelete(row._id || row.id)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-rose-200 px-2.5 py-1.5 text-xs font-bold text-rose-600 hover:bg-rose-50"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            Delete
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  )
+                })
+              )}
             </tbody>
           </table>
         </div>

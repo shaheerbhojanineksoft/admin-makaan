@@ -1,9 +1,16 @@
-import { getAccessToken } from './session'
+import { getAccessToken, signOutAdmin } from './session'
 
 const API_BASE_URL = (import.meta.env.VITE_ADMIN_API_URL || '').replace(/\/$/, '')
 
 export function getAdminApiBaseUrl() {
   return API_BASE_URL
+}
+
+function clearSessionOnUnauthorized(status, message) {
+  const text = String(message || '')
+  if (status === 401 || /unauthorized|jwt expired|invalid token|not signed in/i.test(text)) {
+    signOutAdmin()
+  }
 }
 
 export async function adminApi(path, options = {}) {
@@ -20,6 +27,7 @@ export async function adminApi(path, options = {}) {
   if (auth) {
     const token = getAccessToken()
     if (!token) {
+      signOutAdmin()
       throw new Error('You are not signed in')
     }
     headers.Authorization = `Bearer ${token}`
@@ -42,6 +50,7 @@ export async function adminApi(path, options = {}) {
       body?.message ||
       (typeof body === 'string' ? body : null) ||
       `Request failed (${response.status})`
+    clearSessionOnUnauthorized(response.status, message)
     const error = new Error(message)
     error.status = response.status
     error.data = body?.data ?? null

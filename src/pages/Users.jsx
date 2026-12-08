@@ -1,9 +1,9 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Eye, Mail, Phone, Trash2, UserRound } from 'lucide-react'
 
 import Modal from '../components/ui/Modal'
 import PageHeader from '../components/ui/PageHeader'
-import { deleteUser, getUsers, useAdminStore } from '../utils/adminStore'
+import { adminApi } from '../utils/api'
 import { formatDateTime } from '../utils/format'
 
 /**
@@ -11,15 +11,23 @@ import { formatDateTime } from '../utils/format'
  * centered avatar + full name / email / phone fields.
  */
 function UserProfileView({ user }) {
+  const avatar = user.avatar || user.profilePicture || ''
+
   return (
     <div className="bg-offwhite p-6 sm:p-8">
       <div className="rounded-3xl border border-slate-200/80 bg-white p-6 shadow-card sm:p-8">
         <div className="flex flex-col items-center text-center">
-          <img
-            src={user.avatar}
-            alt=""
-            className="h-24 w-24 rounded-full object-cover ring-4 ring-brand-soft"
-          />
+          {avatar ? (
+            <img
+              src={avatar}
+              alt=""
+              className="h-24 w-24 rounded-full object-cover ring-4 ring-brand-soft"
+            />
+          ) : (
+            <span className="grid h-24 w-24 place-items-center rounded-full bg-brand-soft text-brand ring-4 ring-brand-soft">
+              <UserRound className="h-10 w-10" />
+            </span>
+          )}
           <h2 className="mt-4 font-display text-2xl font-extrabold text-slate-900">
             {user.name}
           </h2>
@@ -80,7 +88,7 @@ function UserProfileView({ user }) {
           ) : null}
 
           <p className="text-center text-xs font-semibold text-slate-400">
-            Joined {formatDateTime(user.createdAt)} · ID {user.id}
+            Joined {formatDateTime(user.createdAt)} · ID {user._id || user.id}
           </p>
         </div>
       </div>
@@ -89,14 +97,44 @@ function UserProfileView({ user }) {
 }
 
 export default function Users() {
-  const tick = useAdminStore()
   const [selected, setSelected] = useState(null)
-  const rows = useMemo(() => getUsers(), [tick])
+  const [rows, setRows] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
 
-  function onDelete(id) {
-    if (!window.confirm('Delete this user?')) return
-    deleteUser(id)
-    if (selected?.id === id) setSelected(null)
+  useEffect(() => {
+    let cancelled = false
+    ;(async () => {
+      setLoading(true)
+      setError('')
+      try {
+        const data = await adminApi('/users', { auth: true })
+        if (!cancelled) setRows(Array.isArray(data) ? data : [])
+      } catch (err) {
+        if (!cancelled) {
+          setRows([])
+          setError(err?.message || 'Could not load users.')
+        }
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  async function onDelete(id) {
+    try {
+      await adminApi(`/users/${id}`, {
+        method: 'DELETE',
+        auth: true,
+      })
+      setRows((list) => list.filter((item) => item.id !== id && item._id !== id))
+      if (selected?.id === id || selected?._id === id) setSelected(null)
+    } catch (err) {
+      setError(err?.message || 'Could not delete user.')
+    }
   }
 
   return (
@@ -106,6 +144,8 @@ export default function Users() {
         title="Users"
         description="Registered user accounts — view matches Makaan profile page, or delete."
       />
+
+      {error ? <p className="text-sm font-semibold text-rose-600">{error}</p> : null}
 
       <div className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm">
         <div className="overflow-x-auto">
@@ -121,46 +161,69 @@ export default function Users() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {rows.map((row) => (
-                <tr key={row.id} className="hover:bg-slate-50/80">
-                  <td className="px-4 py-3">
-                    <div className="flex items-center gap-3">
-                      {row.avatar ? (
-                        <img
-                          src={row.avatar}
-                          alt=""
-                          className="h-10 w-10 rounded-full object-cover ring-2 ring-brand/15"
-                        />
-                      ) : null}
-                      <p className="font-bold text-slate-900">{row.name}</p>
-                    </div>
-                  </td>
-                  <td className="px-4 py-3 text-slate-600">{row.email}</td>
-                  <td className="px-4 py-3 text-slate-600">{row.phone}</td>
-                  <td className="px-4 py-3 text-slate-600">{row.city}</td>
-                  <td className="px-4 py-3 text-slate-500">{formatDateTime(row.createdAt)}</td>
-                  <td className="px-4 py-3">
-                    <div className="flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setSelected(row)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-bold text-brand hover:bg-brand-soft"
-                      >
-                        <Eye className="h-3.5 w-3.5" />
-                        View
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onDelete(row.id)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-rose-200 px-2.5 py-1.5 text-xs font-bold text-rose-600 hover:bg-rose-50"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        Delete
-                      </button>
-                    </div>
+              {loading ? (
+                <tr>
+                  <td colSpan={6} className="px-4 py-12 text-center text-sm font-semibold text-slate-500">
+                    Loading users…
                   </td>
                 </tr>
-              ))}
+              ) : rows.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="px-4 py-12 text-center text-sm font-semibold text-slate-500">
+                    No users found.
+                  </td>
+                </tr>
+              ) : (
+                rows.map((row) => {
+                  const avatar = row.avatar || row.profilePicture || ''
+                  return (
+                    <tr key={row._id || row.id} className="hover:bg-slate-50/80">
+                      <td className="px-4 py-3">
+                        <div className="flex items-center gap-3">
+                          {avatar ? (
+                            <img
+                              src={avatar}
+                              alt=""
+                              className="h-10 w-10 rounded-full object-cover ring-2 ring-brand/15"
+                            />
+                          ) : (
+                            <span className="grid h-10 w-10 place-items-center rounded-full bg-brand-soft text-brand ring-2 ring-brand/15">
+                              <UserRound className="h-4 w-4" />
+                            </span>
+                          )}
+                          <p className="font-bold text-slate-900">{row.name}</p>
+                        </div>
+                      </td>
+                      <td className="px-4 py-3 text-slate-600">{row.email || '—'}</td>
+                      <td className="px-4 py-3 text-slate-600">{row.phone || '—'}</td>
+                      <td className="px-4 py-3 text-slate-600">{row.city || '—'}</td>
+                      <td className="px-4 py-3 text-slate-500">
+                        {formatDateTime(row.createdAt)}
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setSelected(row)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-bold text-brand hover:bg-brand-soft"
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                            View
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDelete(row._id || row.id)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-rose-200 px-2.5 py-1.5 text-xs font-bold text-rose-600 hover:bg-rose-50"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            Delete
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  )
+                })
+              )}
             </tbody>
           </table>
         </div>

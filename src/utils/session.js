@@ -40,6 +40,26 @@ function normalizeAdmin(admin = {}) {
   }
 }
 
+function isTokenUsable(token) {
+  if (!token) return false
+  const parts = token.split('.')
+  // Opaque / non-JWT tokens: keep until API returns 401
+  if (parts.length !== 3) return true
+  try {
+    const payload = JSON.parse(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/')))
+    if (payload?.exp && Number(payload.exp) * 1000 <= Date.now()) {
+      return false
+    }
+    return true
+  } catch {
+    return true
+  }
+}
+
+function clearStoredSession() {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...DEFAULT, admin: { ...EMPTY_ADMIN } }))
+}
+
 function read() {
   try {
     const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null')
@@ -47,9 +67,17 @@ function read() {
       return { ...DEFAULT, admin: { ...EMPTY_ADMIN } }
     }
     const admin = normalizeAdmin(parsed.admin || parsed)
+    const accessToken = String(parsed.accessToken || '').trim()
+    // Missing/blank/expired token → signed out so cold start shows login, not Unauthorized
+    if (!parsed.signedIn || !isTokenUsable(accessToken)) {
+      if (parsed.signedIn || accessToken) clearStoredSession()
+      return { ...DEFAULT, admin: { ...EMPTY_ADMIN } }
+    }
     return {
       ...DEFAULT,
       ...parsed,
+      accessToken,
+      signedIn: true,
       name: admin.name || parsed.name || '',
       email: admin.email || parsed.email || '',
       admin,

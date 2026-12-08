@@ -1,19 +1,14 @@
-import { useMemo, useState } from 'react'
-import { CalendarDays, Eye, MapPin, Trash2 } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { Building2, CalendarDays, Eye, FolderKanban, MapPin, Trash2 } from 'lucide-react'
 
 import Badge from '../components/ui/Badge'
 import Modal from '../components/ui/Modal'
 import PageHeader from '../components/ui/PageHeader'
-import {
-  deleteRecommendation,
-  getRecommendations,
-  useAdminStore,
-} from '../utils/adminStore'
+import { adminApi } from '../utils/api'
 import { formatMonthYear } from '../utils/format'
 
 const STATUS_VARIANT = {
   published: 'solid',
-  pending: 'amber',
   draft: 'slate',
 }
 
@@ -42,6 +37,11 @@ function RecommendationView({ recommendation }) {
   const image = getImage(recommendation)
   const blocks = getContentBlocks(recommendation)
   const locationLine = [recommendation.location, recommendation.city].filter(Boolean).join(', ')
+  const dateLabel = recommendation.publishedAt
+    ? formatMonthYear(recommendation.publishedAt)
+    : recommendation.updatedAt || recommendation.modifiedOn
+      ? formatMonthYear(recommendation.updatedAt || recommendation.modifiedOn)
+      : ''
 
   return (
     <div className="space-y-5">
@@ -62,12 +62,33 @@ function RecommendationView({ recommendation }) {
         <h2 className="mt-3 font-display text-2xl font-extrabold text-balance text-slate-900">
           {recommendation.title}
         </h2>
-        {recommendation.projectName ? (
-          <p className="mt-2 text-sm font-semibold text-slate-500">{recommendation.projectName}</p>
-        ) : null}
-        {locationLine ? (
-          <p className="mt-1 text-sm text-slate-500">{locationLine}</p>
-        ) : null}
+
+        <div className="mt-3 grid gap-x-6 gap-y-2 sm:grid-cols-2">
+          {recommendation.projectName ? (
+            <p className="flex min-w-0 items-center gap-1.5 text-sm font-semibold text-slate-600">
+              <FolderKanban className="h-4 w-4 shrink-0 text-brand" aria-hidden="true" />
+              <span className="truncate">{recommendation.projectName}</span>
+            </p>
+          ) : null}
+          {locationLine ? (
+            <p className="flex min-w-0 items-center gap-1.5 text-sm font-medium text-slate-500">
+              <MapPin className="h-4 w-4 shrink-0 text-brand" aria-hidden="true" />
+              <span className="truncate">{locationLine}</span>
+            </p>
+          ) : null}
+          {recommendation.agencyName ? (
+            <p className="flex min-w-0 items-center gap-1.5 text-sm font-semibold text-slate-600">
+              <Building2 className="h-4 w-4 shrink-0 text-brand" aria-hidden="true" />
+              <span className="truncate">{recommendation.agencyName}</span>
+            </p>
+          ) : null}
+          {dateLabel ? (
+            <p className="flex min-w-0 items-center gap-1.5 text-sm font-medium text-slate-500">
+              <CalendarDays className="h-4 w-4 shrink-0 text-brand" aria-hidden="true" />
+              <span className="truncate">{dateLabel}</span>
+            </p>
+          ) : null}
+        </div>
       </div>
 
       {blocks.length ? (
@@ -88,7 +109,7 @@ function RecommendationView({ recommendation }) {
   )
 }
 
-function RecommendationCard({ row, onView, onDelete }) {
+function RecommendationCard({ row, onView, onDelete, deleting }) {
   const image = getImage(row)
   const snippet = getSnippet(row)
 
@@ -116,7 +137,9 @@ function RecommendationCard({ row, onView, onDelete }) {
           ) : (
             <span />
           )}
-          <Badge variant={STATUS_VARIANT[row.status] || 'slate'}>{row.status}</Badge>
+          <Badge variant={STATUS_VARIANT[row.status] || 'slate'}>
+            {row.status === 'published' ? 'Published' : row.status === 'draft' ? 'Draft' : row.status}
+          </Badge>
         </div>
       </div>
 
@@ -177,11 +200,12 @@ function RecommendationCard({ row, onView, onDelete }) {
             </button>
             <button
               type="button"
+              disabled={deleting}
               onClick={onDelete}
-              className="inline-flex items-center gap-1 rounded-xl border border-rose-200 px-3 py-2 text-xs font-bold text-rose-600 hover:bg-rose-50"
+              className="inline-flex items-center gap-1 rounded-xl border border-rose-200 px-3 py-2 text-xs font-bold text-rose-600 hover:bg-rose-50 disabled:opacity-60"
             >
               <Trash2 className="h-3.5 w-3.5" />
-              Delete
+              {deleting ? '…' : 'Delete'}
             </button>
           </div>
         </div>
@@ -191,14 +215,57 @@ function RecommendationCard({ row, onView, onDelete }) {
 }
 
 export default function Recommendations() {
-  const tick = useAdminStore()
   const [selected, setSelected] = useState(null)
-  const rows = useMemo(() => getRecommendations(), [tick])
+  const [rows, setRows] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [deletingId, setDeletingId] = useState('')
 
-  function onDelete(id) {
-    if (!window.confirm('Delete this recommendation?')) return
-    deleteRecommendation(id)
-    if (selected?.id === id) setSelected(null)
+  useEffect(() => {
+    let cancelled = false
+    ;(async () => {
+      setLoading(true)
+      setError('')
+      try {
+        const data = await adminApi('/recommendations', { auth: true })
+        if (!cancelled) {
+          setRows(
+            (Array.isArray(data) ? data : []).map((item) => ({
+              ...item,
+              id: item._id || item.id,
+            })),
+          )
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setRows([])
+          setError(err?.message || 'Could not load recommendations.')
+        }
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  async function onDelete(id) {
+    if (!id || deletingId) return
+    setDeletingId(id)
+    setError('')
+    try {
+      await adminApi(`/recommendations/${id}`, {
+        method: 'DELETE',
+        auth: true,
+      })
+      setRows((list) => list.filter((item) => (item._id || item.id) !== id))
+      if ((selected?._id || selected?.id) === id) setSelected(null)
+    } catch (err) {
+      setError(err?.message || 'Could not delete recommendation.')
+    } finally {
+      setDeletingId('')
+    }
   }
 
   return (
@@ -206,19 +273,35 @@ export default function Recommendations() {
       <PageHeader
         eyebrow="Insights"
         title="Recommendations"
-        description="Agency recommendations — same fields as the create form. View or delete."
+        description="All agency recommendations — view or delete."
       />
 
-      <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-        {rows.map((row) => (
-          <RecommendationCard
-            key={row.id}
-            row={row}
-            onView={() => setSelected(row)}
-            onDelete={() => onDelete(row.id)}
-          />
-        ))}
-      </div>
+      {error ? <p className="text-sm font-semibold text-rose-600">{error}</p> : null}
+
+      {loading ? (
+        <div className="rounded-2xl border border-dashed border-slate-200 bg-white px-4 py-12 text-center text-sm font-semibold text-slate-500">
+          Loading recommendations…
+        </div>
+      ) : rows.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-slate-200 bg-white px-4 py-12 text-center text-sm font-semibold text-slate-500">
+          No recommendations found.
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+          {rows.map((row) => {
+            const id = row._id || row.id
+            return (
+              <RecommendationCard
+                key={id}
+                row={row}
+                deleting={deletingId === id}
+                onView={() => setSelected(row)}
+                onDelete={() => onDelete(id)}
+              />
+            )
+          })}
+        </div>
+      )}
 
       {selected ? (
         <Modal
@@ -231,11 +314,12 @@ export default function Recommendations() {
           <div className="mt-5 flex flex-wrap gap-2 border-t border-slate-100 pt-4">
             <button
               type="button"
-              onClick={() => onDelete(selected.id)}
-              className="inline-flex items-center gap-1 rounded-lg border border-rose-200 px-3 py-2 text-xs font-bold text-rose-600 hover:bg-rose-50"
+              disabled={deletingId === (selected._id || selected.id)}
+              onClick={() => onDelete(selected._id || selected.id)}
+              className="inline-flex items-center gap-1 rounded-lg border border-rose-200 px-3 py-2 text-xs font-bold text-rose-600 hover:bg-rose-50 disabled:opacity-60"
             >
               <Trash2 className="h-3.5 w-3.5" />
-              Delete
+              {deletingId === (selected._id || selected.id) ? '…' : 'Delete'}
             </button>
           </div>
         </Modal>
